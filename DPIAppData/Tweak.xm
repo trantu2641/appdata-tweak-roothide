@@ -354,15 +354,7 @@ static BOOL ADPIDPIExcludedProcess(void) {
     return NO;
 }
 
-static CGFloat ADPIDPIProcessFactor(void) {
-    if (ADPIDPIExcludedProcess()) return 1.0;
 
-    NSString *bundleID = NSBundle.mainBundle.bundleIdentifier;
-    NSInteger value = ADPIDPIValueForBundle(bundleID);
-
-    if (value < 50 || value > 200) return 1.0;
-    return (CGFloat)value / 100.0;
-}
 
 /*
  * Private UIKit selector used by AppTools:
