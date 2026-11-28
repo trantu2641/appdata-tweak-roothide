@@ -48,8 +48,8 @@ static void ADPIDPISetValueForBundle(NSString *bundleID, NSInteger value) {
 
 static NSString *ADPIDPIBundleIDForController(id controller) {
     @try {
-        id appData = [controller appData];
-        NSString *bundleID = [appData bundleIdentifier];
+        id appData = [controller performSelector:@selector(appData)];
+        NSString *bundleID = [appData performSelector:@selector(bundleIdentifier)];
         if ([bundleID isKindOfClass:[NSString class]]) return bundleID;
     } @catch (__unused NSException *e) {}
     return nil;
@@ -138,7 +138,8 @@ static void ADPIDPIPresentChooser(id controller, UITableView *tableView, NSIndex
 - (UITableViewCell *)tableView:(UITableView *)tableView
          cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (indexPath.section == 0) {
-        NSArray *keys = [self dynamicFeatureKeys];
+        id dataSource = self;
+        NSArray *keys = [dataSource dynamicFeatureKeys];
         if (indexPath.row < (NSInteger)keys.count &&
             [keys[indexPath.row] isEqualToString:kADPIDPIKey]) {
 
@@ -163,11 +164,13 @@ static void ADPIDPIPresentChooser(id controller, UITableView *tableView, NSIndex
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     if (indexPath.section == 0) {
-        NSArray *keys = [self dynamicFeatureKeys];
+        id dataSource = self;
+        NSArray *keys = [dataSource dynamicFeatureKeys];
         if (indexPath.row < (NSInteger)keys.count &&
             [keys[indexPath.row] isEqualToString:kADPIDPIKey]) {
             [tableView deselectRowAtIndexPath:indexPath animated:YES];
-            id controller = [self dataViewController];
+            id dataSource = self;
+            id controller = [dataSource dataViewController];
             if (controller) {
                 ADPIDPIPresentChooser(controller, tableView, indexPath);
             }
