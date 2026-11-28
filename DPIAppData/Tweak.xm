@@ -1,5 +1,9 @@
+
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
+#import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
 
 static NSString * const kADPIDPIPlistPath =
     @"/var/mobile/Library/Preferences/com.trantu2641.appdata-dpi.plist";
@@ -11,26 +15,21 @@ static NSDictionary *ADPIDPILoad(void) {
     return [d isKindOfClass:[NSDictionary class]] ? d : @{};
 }
 
-static NSMutableDictionary *ADPIDPIMutableApps(void) {
-    NSDictionary *root = ADPIDPILoad();
-    NSDictionary *apps = root[@"apps"];
-    NSMutableDictionary *m = apps ? [apps mutableCopy] : [NSMutableDictionary dictionary];
-    return [m isKindOfClass:[NSMutableDictionary class]] ? m : [NSMutableDictionary dictionary];
-}
-
 static NSInteger ADPIDPIValueForBundle(NSString *bundleID) {
-    if (!bundleID.length) return 100;
+    if (![bundleID isKindOfClass:[NSString class]] || !bundleID.length) return 100;
     NSDictionary *apps = ADPIDPILoad()[@"apps"];
     NSNumber *n = [apps isKindOfClass:[NSDictionary class]] ? apps[bundleID] : nil;
-    if (![n respondsToSelector:@selector(integerValue)]) return 100;
-    NSInteger value = n.integerValue;
-    return (value >= 50 && value <= 200) ? value : 100;
+    NSInteger v = [n respondsToSelector:@selector(integerValue)] ? n.integerValue : 100;
+    return (v >= 50 && v <= 200) ? v : 100;
 }
 
 static void ADPIDPISetValueForBundle(NSString *bundleID, NSInteger value) {
-    if (!bundleID.length) return;
+    if (![bundleID isKindOfClass:[NSString class]] || !bundleID.length) return;
 
-    NSMutableDictionary *apps = ADPIDPIMutableApps();
+    NSDictionary *root = ADPIDPILoad();
+    NSDictionary *oldApps = root[@"apps"];
+    NSMutableDictionary *apps = [oldApps isKindOfClass:[NSDictionary class]]
+        ? [oldApps mutableCopy] : [NSMutableDictionary dictionary];
 
     if (value == 100) {
         [apps removeObjectForKey:bundleID];
@@ -39,162 +38,264 @@ static void ADPIDPISetValueForBundle(NSString *bundleID, NSInteger value) {
         apps[bundleID] = @(value);
     }
 
-    NSDictionary *root = @{
-        @"apps": apps
-    };
-    [root writeToFile:kADPIDPIPlistPath atomically:YES];
-    CFPreferencesAppSynchronize(CFSTR("com.trantu2641.appdata-dpi"));
+    NSDictionary *newRoot = @{@"apps": apps};
+    [newRoot writeToFile:kADPIDPIPlistPath atomically:YES];
 }
 
-static NSString *ADPIDPIBundleIDForController(id controller) {
+static NSString *ADPIDPIBundleIDFromDataSource(id ds) {
     @try {
+        id controller = [ds performSelector:@selector(dataViewController)];
         id appData = [controller performSelector:@selector(appData)];
-        NSString *bundleID = [appData performSelector:@selector(bundleIdentifier)];
+        id bundleID = [appData performSelector:@selector(bundleIdentifier)];
         if ([bundleID isKindOfClass:[NSString class]]) return bundleID;
     } @catch (__unused NSException *e) {}
     return nil;
 }
 
-static NSString *ADPIDPIDetail(NSString *bundleID) {
-    NSInteger value = ADPIDPIValueForBundle(bundleID);
-    return value == 100 ? @"Mặc định" : [NSString stringWithFormat:@"%ld%%", (long)value];
+static NSString *ADPIDPIDetailForDataSource(id ds) {
+    NSString *bid = ADPIDPIBundleIDFromDataSource(ds);
+    NSInteger v = ADPIDPIValueForBundle(bid);
+    return v == 100 ? @"Mặc định" : [NSString stringWithFormat:@"%ld%%", (long)v];
 }
 
-static void ADPIDPIPresentChooser(id controller, UITableView *tableView, NSIndexPath *indexPath) {
-    NSString *bundleID = ADPIDPIBundleIDForController(controller);
-    if (!bundleID.length) return;
+static void ADPIDPIPresentChooser(id ds, UITableView *tableView, NSIndexPath *indexPath) {
+    id controller = nil;
+    NSString *bundleID = ADPIDPIBundleIDFromDataSource(ds);
 
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"DPI"
-                                                                     message:nil
-                                                              preferredStyle:UIAlertControllerStyleActionSheet];
+    @try {
+        controller = [ds performSelector:@selector(dataViewController)];
+    } @catch (__unused NSException *e) {}
 
-    NSArray<NSNumber *> *values = @[@100, @80, @90, @110, @120, @130, @150];
-    NSArray<NSString *> *titles = @[
-        @"Mặc định", @"80%", @"90%", @"110%", @"120%", @"130%", @"150%"
-    ];
+    if (!controller || !bundleID.length) return;
+
+    UIAlertController *alert =
+        [UIAlertController alertControllerWithTitle:@"DPI"
+                                             message:@"Chọn DPI cho ứng dụng này"
+                                      preferredStyle:UIAlertControllerStyleActionSheet];
+
+    NSArray *values = @[@100, @80, @90, @110, @120, @130, @150];
+    NSArray *titles = @[@"Mặc định", @"80%", @"90%", @"110%", @"120%", @"130%", @"150%"];
 
     for (NSUInteger i = 0; i < values.count; i++) {
-        NSInteger value = values[i].integerValue;
-        NSString *title = titles[i];
-        [alert addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-            ADPIDPISetValueForBundle(bundleID, value);
-            [tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+        NSInteger v = [values[i] integerValue];
+        [alert addAction:[UIAlertAction actionWithTitle:titles[i]
+                                                   style:UIAlertActionStyleDefault
+                                                 handler:^(__unused UIAlertAction *a) {
+            ADPIDPISetValueForBundle(bundleID, v);
+            [tableView reloadRowsAtIndexPaths:@[indexPath]
+                             withRowAnimation:UITableViewRowAnimationNone];
         }]];
     }
 
-    [alert addAction:[UIAlertAction actionWithTitle:@"Tùy chỉnh" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-        UIAlertController *custom = [UIAlertController alertControllerWithTitle:@"Tùy chỉnh DPI"
-                                                                          message:@"Nhập giá trị từ 50 đến 200"
-                                                                   preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Tùy chỉnh"
+                                               style:UIAlertActionStyleDefault
+                                             handler:^(__unused UIAlertAction *a) {
+        UIAlertController *custom =
+            [UIAlertController alertControllerWithTitle:@"Tùy chỉnh DPI"
+                                                 message:@"Nhập giá trị từ 50 đến 200"
+                                          preferredStyle:UIAlertControllerStyleAlert];
+
         [custom addTextFieldWithConfigurationHandler:^(UITextField *field) {
             field.keyboardType = UIKeyboardTypeNumberPad;
             field.placeholder = @"50–200";
-            field.text = [NSString stringWithFormat:@"%ld", (long)ADPIDPIValueForBundle(bundleID)];
+            NSInteger current = ADPIDPIValueForBundle(bundleID);
+            field.text = [NSString stringWithFormat:@"%ld", (long)current];
         }];
 
-        [custom addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
-        [custom addAction:[UIAlertAction actionWithTitle:@"Lưu" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *save) {
-            NSInteger value = custom.textFields.firstObject.text.integerValue;
-            if (value < 50 || value > 200) {
-                UIAlertController *error = [UIAlertController alertControllerWithTitle:@"DPI không hợp lệ"
-                                                                                 message:@"Giá trị DPI phải nằm trong khoảng 50–200."
-                                                                          preferredStyle:UIAlertControllerStyleAlert];
-                [error addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-                [controller presentViewController:error animated:YES completion:nil];
+        [custom addAction:[UIAlertAction actionWithTitle:@"Hủy"
+                                                    style:UIAlertActionStyleCancel
+                                                  handler:nil]];
+
+        [custom addAction:[UIAlertAction actionWithTitle:@"Lưu"
+                                                    style:UIAlertActionStyleDefault
+                                                  handler:^(__unused UIAlertAction *a) {
+            NSInteger v = custom.textFields.firstObject.text.integerValue;
+            if (v < 50 || v > 200) {
+                UIAlertController *err =
+                    [UIAlertController alertControllerWithTitle:@"DPI không hợp lệ"
+                                                         message:@"Giá trị phải từ 50 đến 200."
+                                                  preferredStyle:UIAlertControllerStyleAlert];
+                [err addAction:[UIAlertAction actionWithTitle:@"OK"
+                                                         style:UIAlertActionStyleDefault
+                                                       handler:nil]];
+                [controller presentViewController:err animated:YES completion:nil];
                 return;
             }
-            ADPIDPISetValueForBundle(bundleID, value);
-            [tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+
+            ADPIDPISetValueForBundle(bundleID, v);
+            [tableView reloadRowsAtIndexPaths:@[indexPath]
+                             withRowAnimation:UITableViewRowAnimationNone];
         }]];
 
         [controller presentViewController:custom animated:YES completion:nil];
     }]];
 
-    [alert addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Hủy"
+                                               style:UIAlertActionStyleCancel
+                                             handler:nil]];
+
     [controller presentViewController:alert animated:YES completion:nil];
 }
 
 /*
- * AppData 2.7.5 keeps the feature rows in ADFeaturesDataSource.dynamicFeatureKeys.
- * The original binary reads this array to calculate the row count and to dispatch
- * selection/cell rendering. Adding one key here therefore inserts DPI directly
- * into AppData's existing "Nâng cao" feature list instead of creating a new
- * Settings/PreferenceBundle page.
+ * Runtime swizzle instead of %hook ADFeaturesDataSource.
+ *
+ * AppData loads ADFeaturesDataSource from its own private binary. On some
+ * launches the class is not registered yet when a tweak constructor runs.
+ * We therefore install the hooks after the class exists.
  */
-%hook ADFeaturesDataSource
+static IMP gADPIDPIOrigDynamicFeatureKeys = NULL;
+static IMP gADPIDPIOrigNumberOfRows = NULL;
+static IMP gADPIDPIOrigCellForRow = NULL;
+static IMP gADPIDPIOrigDidSelect = NULL;
 
-- (NSArray *)dynamicFeatureKeys {
-    NSArray *orig = %orig;
-    if (![orig isKindOfClass:[NSArray class]]) return orig;
+static NSArray *ADPIDPI_DynamicFeatureKeys(id self, SEL _cmd) {
+    NSArray *orig = ((NSArray *(*)(id, SEL))gADPIDPIOrigDynamicFeatureKeys)(self, _cmd);
+    if (![orig isKindOfClass:[NSArray class]]) {
+        return @[kADPIDPIKey];
+    }
     if ([orig containsObject:kADPIDPIKey]) return orig;
 
     NSMutableArray *keys = [orig mutableCopy];
-
-    // Put DPI at the end, immediately after the normal AppData feature list.
     [keys addObject:kADPIDPIKey];
     return keys;
 }
 
-- (UITableViewCell *)tableView:(UITableView *)tableView
-         cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.section == 0) {
-        id dataSource = self;
-        NSArray *keys = ((NSArray *(*)(id, SEL))objc_msgSend)(dataSource, @selector(dynamicFeatureKeys));
-        if (indexPath.row < (NSInteger)keys.count &&
-            [keys[indexPath.row] isEqualToString:kADPIDPIKey]) {
+static NSInteger ADPIDPI_NumberOfRows(id self, SEL _cmd, UITableView *tableView, NSInteger section) {
+    NSInteger orig = ((NSInteger (*)(id, SEL, UITableView *, NSInteger))
+                      gADPIDPIOrigNumberOfRows)(self, _cmd, tableView, section);
 
-            static NSString *identifier = @"AppDataDPICell";
-            UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:identifier];
-            if (!cell) {
-                cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1
-                                              reuseIdentifier:identifier];
-                cell.backgroundColor = UIColor.clearColor;
-                cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-            }
-
-            cell.textLabel.text = @"DPI";
-            cell.detailTextLabel.text = ADPIDPIDetail(ADPIDPIBundleIDForController(self));
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-            return cell;
-        }
-    }
-
-    return %orig(tableView, indexPath);
+    if (section == 0) return orig + 1;
+    return orig;
 }
 
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.section == 0) {
-        id dataSource = self;
-        NSArray *keys = ((NSArray *(*)(id, SEL))objc_msgSend)(dataSource, @selector(dynamicFeatureKeys));
-        if (indexPath.row < (NSInteger)keys.count &&
-            [keys[indexPath.row] isEqualToString:kADPIDPIKey]) {
-            [tableView deselectRowAtIndexPath:indexPath animated:YES];
-            id dataSource = self;
-            id controller = ((id (*)(id, SEL))objc_msgSend)(dataSource, @selector(dataViewController));
-            if (controller) {
-                ADPIDPIPresentChooser(controller, tableView, indexPath);
-            }
-            return;
+static UITableViewCell *ADPIDPI_CellForRow(id self, SEL _cmd,
+                                           UITableView *tableView,
+                                           NSIndexPath *indexPath) {
+    NSArray *keys = ADPIDPI_DynamicFeatureKeys(self, @selector(dynamicFeatureKeys));
+
+    if (indexPath.section == 0 &&
+        indexPath.row >= 0 &&
+        indexPath.row < (NSInteger)keys.count &&
+        [keys[indexPath.row] isEqualToString:kADPIDPIKey]) {
+
+        static NSString *identifier = @"AppDataDPICell";
+        UITableViewCell *cell =
+            [tableView dequeueReusableCellWithIdentifier:identifier];
+
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1
+                                          reuseIdentifier:identifier];
+            cell.backgroundColor = UIColor.clearColor;
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
         }
+
+        cell.textLabel.text = @"DPI";
+        cell.detailTextLabel.text = ADPIDPIDetailForDataSource(self);
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
     }
 
-    %orig(tableView, indexPath);
+    return ((UITableViewCell *(*)(id, SEL, UITableView *, NSIndexPath *))
+            gADPIDPIOrigCellForRow)(self, _cmd, tableView, indexPath);
 }
 
-%end
+static void ADPIDPI_DidSelectRow(id self, SEL _cmd,
+                                 UITableView *tableView,
+                                 NSIndexPath *indexPath) {
+    NSArray *keys = ADPIDPI_DynamicFeatureKeys(self, @selector(dynamicFeatureKeys));
+
+    if (indexPath.section == 0 &&
+        indexPath.row >= 0 &&
+        indexPath.row < (NSInteger)keys.count &&
+        [keys[indexPath.row] isEqualToString:kADPIDPIKey]) {
+
+        [tableView deselectRowAtIndexPath:indexPath animated:YES];
+        ADPIDPIPresentChooser(self, tableView, indexPath);
+        return;
+    }
+
+    ((void (*)(id, SEL, UITableView *, NSIndexPath *))
+     gADPIDPIOrigDidSelect)(self, _cmd, tableView, indexPath);
+}
+
+static BOOL ADPIDPIInstallFeatureHooks(void) {
+    Class cls = objc_getClass("ADFeaturesDataSource");
+    if (!cls) return NO;
+
+    Method mKeys = class_getInstanceMethod(cls, @selector(dynamicFeatureKeys));
+    Method mRows = class_getInstanceMethod(cls, @selector(tableView:numberOfRowsInSection:));
+    Method mCell = class_getInstanceMethod(cls, @selector(tableView:cellForRowAtIndexPath:));
+    Method mSelect = class_getInstanceMethod(cls, @selector(tableView:didSelectRowAtIndexPath:));
+
+    if (!mKeys || !mRows || !mCell || !mSelect) return NO;
+
+    if (!gADPIDPIOrigDynamicFeatureKeys) {
+        gADPIDPIOrigDynamicFeatureKeys = method_getImplementation(mKeys);
+        gADPIDPIOrigNumberOfRows = method_getImplementation(mRows);
+        gADPIDPIOrigCellForRow = method_getImplementation(mCell);
+        gADPIDPIOrigDidSelect = method_getImplementation(mSelect);
+
+        class_addMethod(cls, @selector(ad_dpi_dynamicFeatureKeys),
+                        (IMP)ADPIDPI_DynamicFeatureKeys,
+                        method_getTypeEncoding(mKeys));
+        class_addMethod(cls, @selector(ad_dpi_numberOfRowsInSection:),
+                        (IMP)ADPIDPI_NumberOfRows,
+                        method_getTypeEncoding(mRows));
+        class_addMethod(cls, @selector(ad_dpi_cellForRowAtIndexPath:),
+                        (IMP)ADPIDPI_CellForRow,
+                        method_getTypeEncoding(mCell));
+        class_addMethod(cls, @selector(ad_dpi_didSelectRowAtIndexPath:),
+                        (IMP)ADPIDPI_DidSelectRow,
+                        method_getTypeEncoding(mSelect));
+
+        Method a = class_getInstanceMethod(cls, @selector(ad_dpi_dynamicFeatureKeys));
+        Method b = class_getInstanceMethod(cls, @selector(dynamicFeatureKeys));
+        method_exchangeImplementations(a, b);
+
+        a = class_getInstanceMethod(cls, @selector(ad_dpi_numberOfRowsInSection:));
+        b = class_getInstanceMethod(cls, @selector(tableView:numberOfRowsInSection:));
+        method_exchangeImplementations(a, b);
+
+        a = class_getInstanceMethod(cls, @selector(ad_dpi_cellForRowAtIndexPath:));
+        b = class_getInstanceMethod(cls, @selector(tableView:cellForRowAtIndexPath:));
+        method_exchangeImplementations(a, b);
+
+        a = class_getInstanceMethod(cls, @selector(ad_dpi_didSelectRowAtIndexPath:));
+        b = class_getInstanceMethod(cls, @selector(tableView:didSelectRowAtIndexPath:));
+        method_exchangeImplementations(a, b);
+
+        return YES;
+    }
+
+    return YES;
+}
+
+static void ADPIDPIPollInstall(int attempt) {
+    if (ADPIDPIInstallFeatureHooks()) return;
+    if (attempt >= 60) return;
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(NSEC_PER_SEC / 2)),
+                   dispatch_get_main_queue(), ^{
+        ADPIDPIPollInstall(attempt + 1);
+    });
+}
+
+%ctor {
+    ADPIDPIPollInstall(0);
+}
 
 /*
- * Per-app runtime scaling. The preference is keyed by the actual main bundle ID,
- * so SpringBoard itself remains untouched and each selected application gets
- * its own scale. 100% / missing entry is a strict pass-through to iOS defaults.
+ * Per-app scale. This is independent from the AppData UI hooks.
  */
-static BOOL ADPIDPIShouldApply(void) {
+static BOOL ADPIDPIShouldApplyScale(void) {
     NSString *bundleID = NSBundle.mainBundle.bundleIdentifier;
     if (!bundleID.length) return NO;
 
     if ([bundleID hasPrefix:@"com.apple.springboard"] ||
         [bundleID hasPrefix:@"com.apple.Preferences"] ||
-        [bundleID hasPrefix:@"com.apple.Spotlight"]) {
+        [bundleID hasPrefix:@"com.apple.Spotlight"] ||
+        [bundleID isEqualToString:@"com.fouadraheb.appdata"]) {
         return NO;
     }
 
@@ -208,30 +309,25 @@ static CGFloat ADPIDPIFactor(void) {
 
 %hook UIView
 - (void)setContentScaleFactor:(CGFloat)scale {
-    if (ADPIDPIShouldApply()) {
-        scale *= ADPIDPIFactor();
-    }
+    if (ADPIDPIShouldApplyScale()) scale *= ADPIDPIFactor();
     %orig(scale);
 }
 %end
 
 %hook CALayer
 - (void)setContentsScale:(CGFloat)scale {
-    if (ADPIDPIShouldApply()) {
-        scale *= ADPIDPIFactor();
-    }
+    if (ADPIDPIShouldApplyScale()) scale *= ADPIDPIFactor();
     %orig(scale);
 }
 %end
 
 %hook UIScreen
 - (CGFloat)scale {
-    CGFloat value = %orig;
-    return ADPIDPIShouldApply() ? value * ADPIDPIFactor() : value;
+    CGFloat v = %orig;
+    return ADPIDPIShouldApplyScale() ? v * ADPIDPIFactor() : v;
 }
-
 - (CGFloat)nativeScale {
-    CGFloat value = %orig;
-    return ADPIDPIShouldApply() ? value * ADPIDPIFactor() : value;
+    CGFloat v = %orig;
+    return ADPIDPIShouldApplyScale() ? v * ADPIDPIFactor() : v;
 }
 %end
