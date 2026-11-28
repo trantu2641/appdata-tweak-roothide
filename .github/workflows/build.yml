@@ -127,7 +127,7 @@ jobs:
           printf '%s\n' \
             'Package: com.trantu2641.appdata-dpi' \
             'Name: AppData 2.7.5 + DPI RootHide' \
-            'Version: 2.7.5-dpi4' \
+            'Version: 2.7.5-dpi5' \
             'Architecture: iphoneos-arm64e' \
             'Description: AppData 2.7.5 with built-in per-app DPI in Advanced' \
             'Section: Tweaks' \
