@@ -405,7 +405,10 @@ static void ADPIDPIApplyUIScreenScale(UIScreen *screen) {
 static void ADPIDPIApplyAllScreens(void) {
     if (ADPIDPIExcludedProcess()) return;
 
-    for (UIScreen *screen in UIScreen.screens) {
+    // AppDataDPI targets iPhone/iPad processes; mainScreen is sufficient here
+    // and avoids the UIScreen.screens API deprecated by iOS 16 SDK.
+    UIScreen *screen = UIScreen.mainScreen;
+    if (screen) {
         ADPIDPIApplyUIScreenScale(screen);
     }
 }
@@ -467,48 +470,6 @@ static void ADPIDPIApplyScaleDelayed(void) {
 }
 
 %end
-#pragma mark - UIKit hooks
-
-%hook UIApplication
-
-- (BOOL)application:(UIApplication *)application
-    didFinishLaunchingWithOptions:(NSDictionary *)options {
-
-    BOOL result = %orig;
-
-    if (ADPIDPIProcessFactor() != 1.0) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            ADPIDPIApplyAllWindows();
-        });
-    }
-
-    return result;
-}
-
-%end
-
-%hook UIWindow
-
-- (void)setRootViewController:(UIViewController *)viewController {
-    %orig(viewController);
-
-    if (!ADPIDPIExcludedProcess() && ADPIDPIProcessFactor() != 1.0) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            ADPIDPIApplyToWindow(self);
-        });
-    }
-}
-
-- (void)layoutSubviews {
-    %orig;
-
-    if (!ADPIDPIExcludedProcess() && ADPIDPIProcessFactor() != 1.0) {
-        ADPIDPIApplyToWindow(self);
-    }
-}
-
-%end
-
 #pragma mark - Constructor
 
 %ctor {
