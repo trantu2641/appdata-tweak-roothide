@@ -3,6 +3,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <math.h>
 
 static NSString * const kADPIDPIPlistPath = @"/var/mobile/Library/Preferences/com.trantu2641.appdata-dpi.plist";
 static NSString * const kADPIDPIKey = @"dpi";
@@ -314,19 +315,28 @@ static void ADPIDPIPollInstall(int attempt) {
     });
 }
 
-#pragma mark - AppTools-style per-app visual scale
+#pragma mark - AppTools-style per-app screen scale
 
 /*
- * This part follows the mechanism visible in AppTools 2.9.0:
+ * AppTools 2.9.0 exposes the private UIKit/CoreAnimation scale path:
  *
- *   - do NOT modify UIScreen.scale/nativeScale globally;
- *   - do NOT change the physical device scale;
- *   - use UIKit/CoreAnimation transform scaling;
- *   - keep the setting scoped to the current application's Bundle ID.
+ *     UIScreen
+ *     setScale:
+ *     setContentsScale:
  *
- * The exact private AppTools implementation is not public in its binary
- * interface, so this is a compatible implementation of the same mechanism,
- * not a byte-for-byte copy of AppTools.
+ * The previous implementation only transformed rootView. That is NOT a DPI
+ * change; it merely zooms the view hierarchy. This implementation instead
+ * changes the per-process UIScreen scale using the same private selector
+ * family that AppTools references.
+ *
+ * IMPORTANT:
+ * - This is intentionally process-local. We never modify SpringBoard's screen.
+ * - 100% restores the screen's original scale.
+ * - The selected value is converted from percentage to the app's native
+ *   screen scale. Example on a 3.0x device:
+ *       80%  -> 2.4
+ *      100%  -> 3.0
+ *      150%  -> 4.5
  */
 
 static BOOL ADPIDPIExcludedProcess(void) {
@@ -350,167 +360,113 @@ static CGFloat ADPIDPIProcessFactor(void) {
     NSString *bundleID = NSBundle.mainBundle.bundleIdentifier;
     NSInteger value = ADPIDPIValueForBundle(bundleID);
 
-    if (value < 50 || value > 200 || value == 100) {
-        return 1.0;
-    }
-
+    if (value < 50 || value > 200) return 1.0;
     return (CGFloat)value / 100.0;
 }
 
-static char kADPIDPIOriginalRootTransformKey;
-static char kADPIDPIOriginalWindowTransformKey;
-static char kADPIDPIApplyingKey;
+/*
+ * Private UIKit selector used by AppTools:
+ *
+ *     -[UIScreen setScale:]
+ *
+ * Do not declare a private UIKit interface. Resolve it dynamically so the
+ * tweak builds against the normal iPhoneOS SDK.
+ */
+static void ADPIDPIApplyUIScreenScale(UIScreen *screen) {
+    if (!screen || ADPIDPIExcludedProcess()) return;
 
-static CGAffineTransform ADPIDPIOriginalRootTransform(UIView *root) {
-    NSValue *saved = objc_getAssociatedObject(root,
-                                              &kADPIDPIOriginalRootTransformKey);
+    CGFloat nativeScale = screen.nativeScale;
+    if (nativeScale <= 0.0) return;
 
-    if (saved) return saved.CGAffineTransformValue;
+    NSInteger value = ADPIDPIValueForBundle(NSBundle.mainBundle.bundleIdentifier);
 
-    CGAffineTransform original = root.transform;
+    /*
+     * 100% = exact native scale. This is important because the original
+     * value may be 3.0 on iPhone 11 Pro Max and must not be guessed.
+     */
+    CGFloat targetScale = nativeScale * ((CGFloat)value / 100.0);
 
-    objc_setAssociatedObject(root,
-                             &kADPIDPIOriginalRootTransformKey,
-                             [NSValue valueWithCGAffineTransform:original],
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    return original;
-}
-
-static void ADPIDPIApplyRootTransform(UIWindow *window) {
-    if (!window || ADPIDPIExcludedProcess()) return;
-
-    UIView *root = window.rootViewController.view;
-    if (!root) return;
-
-    if (objc_getAssociatedObject(root, &kADPIDPIApplyingKey)) return;
-
-    objc_setAssociatedObject(root,
-                             &kADPIDPIApplyingKey,
-                             @YES,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    CGFloat factor = ADPIDPIProcessFactor();
-    CGAffineTransform original = ADPIDPIOriginalRootTransform(root);
-
-    if (factor == 1.0) {
-        if (!CGAffineTransformEqualToTransform(root.transform, original)) {
-            root.transform = original;
-        }
-
-        objc_setAssociatedObject(root,
-                                 &kADPIDPIApplyingKey,
-                                 nil,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    SEL setScaleSEL = NSSelectorFromString(@"setScale:");
+    if (![screen respondsToSelector:setScaleSEL]) {
         return;
     }
 
-    /*
-     * AppTools-style transform scaling: scale the application's visual
-     * content around the center instead of changing UIScreen's scale.
-     * The original transform is always used as the base, preventing
-     * 80% -> 80% -> 80% compounding on repeated layout passes.
-     */
-    CGRect bounds = root.bounds;
-    CGPoint center = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
+    void (*setScale)(id, SEL, CGFloat) =
+        (void (*)(id, SEL, CGFloat))objc_msgSend;
 
-    CGAffineTransform transform = original;
-    transform = CGAffineTransformTranslate(transform, center.x, center.y);
-    transform = CGAffineTransformScale(transform, factor, factor);
-    transform = CGAffineTransformTranslate(transform, -center.x, -center.y);
-
-    if (!CGAffineTransformEqualToTransform(root.transform, transform)) {
-        root.transform = transform;
-    }
-
-    objc_setAssociatedObject(root,
-                             &kADPIDPIApplyingKey,
-                             nil,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    setScale(screen, setScaleSEL, targetScale);
 }
 
-static void ADPIDPIApplyWindowSublayerScale(UIWindow *window) {
-    if (!window || ADPIDPIExcludedProcess()) return;
-
-    CALayer *layer = window.layer;
-    if (!layer) return;
-
-    CGFloat factor = ADPIDPIProcessFactor();
-
-    NSValue *saved = objc_getAssociatedObject(layer,
-                                              &kADPIDPIOriginalWindowTransformKey);
-
-    CATransform3D original;
-
-    if (saved) {
-        [saved getValue:&original];
-    } else {
-        original = layer.sublayerTransform;
-        objc_setAssociatedObject(layer,
-                                 &kADPIDPIOriginalWindowTransformKey,
-                                 [NSValue valueWithBytes:&original
-                                                objCType:@encode(CATransform3D)],
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-
-    if (factor == 1.0) {
-        layer.sublayerTransform = original;
-        return;
-    }
-
-    /*
-     * CATransform3DMakeScale/CATransform3DConcat are the CoreAnimation side
-     * of the same transform/scale family used by AppTools.
-     */
-    CATransform3D scale = CATransform3DMakeScale(factor, factor, 1.0);
-    CATransform3D result = CATransform3DConcat(original, scale);
-
-    layer.sublayerTransform = result;
-}
-
-static void ADPIDPIApplyToWindow(UIWindow *window) {
-    if (!window || ADPIDPIExcludedProcess()) return;
-
-    /*
-     * Root-view transform is the actual hit-test/layout transform. The
-     * window-layer scale is kept as a secondary CoreAnimation scale so the
-     * rendering path follows the same transform family as AppTools.
-     * Do not touch UIScreen.scale/nativeScale.
-     */
-    ADPIDPIApplyRootTransform(window);
-
-    /* Avoid applying both transforms to the same visual tree. The root-view
-     * transform is sufficient for UIKit content and is safer for touch input.
-     * The CoreAnimation helper remains available for windows created by apps
-     * that do not expose a normal root view yet. */
-    if (!window.rootViewController.view) {
-        ADPIDPIApplyWindowSublayerScale(window);
-    }
-}
-
-static void ADPIDPIApplyAllWindows(void) {
+/*
+ * UIScreen can be created/updated before UIApplication finishes launching.
+ * Apply to every UIScreen currently visible in this process, then repeat once
+ * after launch so late-created screen objects receive the setting.
+ */
+static void ADPIDPIApplyAllScreens(void) {
     if (ADPIDPIExcludedProcess()) return;
 
-    NSArray *windows = nil;
-
-    if (@available(iOS 13.0, *)) {
-        NSMutableArray *allWindows = [NSMutableArray array];
-
-        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
-
-            UIWindowScene *windowScene = (UIWindowScene *)scene;
-            [allWindows addObjectsFromArray:windowScene.windows ?: @[]];
-        }
-
-        windows = allWindows;
-    }
-
-    for (UIWindow *window in windows) {
-        ADPIDPIApplyToWindow(window);
+    for (UIScreen *screen in UIScreen.screens) {
+        ADPIDPIApplyUIScreenScale(screen);
     }
 }
 
+static void ADPIDPIApplyScaleDelayed(void) {
+    if (ADPIDPIExcludedProcess()) return;
+
+    ADPIDPIApplyAllScreens();
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                  (int64_t)(NSEC_PER_SEC * 0.5)),
+                   dispatch_get_main_queue(), ^{
+        ADPIDPIApplyAllScreens();
+    });
+}
+
+#pragma mark - UIKit hooks
+
+%hook UIApplication
+
+- (BOOL)application:(UIApplication *)application
+    didFinishLaunchingWithOptions:(NSDictionary *)options {
+
+    BOOL result = %orig;
+
+    if (!ADPIDPIExcludedProcess()) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            ADPIDPIApplyScaleDelayed();
+        });
+    }
+
+    return result;
+}
+
+%end
+
+%hook UIScreen
+
+/*
+ * If UIKit recreates/reconfigures the screen scale, immediately re-apply the
+ * selected per-app DPI after the original implementation completes.
+ */
+- (void)setScale:(CGFloat)scale {
+    %orig(scale);
+
+    if (!ADPIDPIExcludedProcess()) {
+        NSInteger value =
+            ADPIDPIValueForBundle(NSBundle.mainBundle.bundleIdentifier);
+
+        CGFloat nativeScale = self.nativeScale;
+        if (nativeScale > 0.0 && value >= 50 && value <= 200) {
+            CGFloat wanted = nativeScale * ((CGFloat)value / 100.0);
+
+            if (fabs(self.scale - wanted) > 0.001) {
+                %orig(wanted);
+            }
+        }
+    }
+}
+
+%end
 #pragma mark - UIKit hooks
 
 %hook UIApplication
