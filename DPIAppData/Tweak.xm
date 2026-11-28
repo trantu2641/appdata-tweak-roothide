@@ -356,112 +356,80 @@ static BOOL ADPIDPIExcludedProcess(void) {
 
 
 
-/*
- * Private UIKit selector used by AppTools:
- *
- *     -[UIScreen setScale:]
- *
- * Do not declare a private UIKit interface. Resolve it dynamically so the
- * tweak builds against the normal iPhoneOS SDK.
- */
-static void ADPIDPIApplyUIScreenScale(UIScreen *screen) {
-    if (!screen || ADPIDPIExcludedProcess()) return;
-
-    CGFloat nativeScale = screen.nativeScale;
-    if (nativeScale <= 0.0) return;
-
-    NSInteger value = ADPIDPIValueForBundle(NSBundle.mainBundle.bundleIdentifier);
-
-    /*
-     * 100% = exact native scale. This is important because the original
-     * value may be 3.0 on iPhone 11 Pro Max and must not be guessed.
-     */
-    CGFloat targetScale = nativeScale * ((CGFloat)value / 100.0);
-
-    SEL setScaleSEL = NSSelectorFromString(@"setScale:");
-    if (![screen respondsToSelector:setScaleSEL]) {
-        return;
-    }
-
-    void (*setScale)(id, SEL, CGFloat) =
-        (void (*)(id, SEL, CGFloat))objc_msgSend;
-
-    setScale(screen, setScaleSEL, targetScale);
-}
+#pragma mark - UIKit DPI hooks
 
 /*
- * UIScreen can be created/updated before UIApplication finishes launching.
- * Apply to every UIScreen currently visible in this process, then repeat once
- * after launch so late-created screen objects receive the setting.
+ * Changing UIScreen's private setScale: alone is not enough.
+ * UIKit lays out applications from scale/nativeScale together with bounds.
+ * Return one coherent virtual screen so the app gets a larger/smaller
+ * logical point canvas instead of merely scaling an already-rendered view.
+ *
+ * effectiveScale  = realScale  * factor
+ * effectiveBounds = realBounds / factor
+ *
+ * This is the same coherent relationship used by density-style tweaks.
  */
-static void ADPIDPIApplyAllScreens(void) {
-    if (ADPIDPIExcludedProcess()) return;
 
-    // AppDataDPI targets iPhone/iPad processes; mainScreen is sufficient here
-    // and avoids the UIScreen.screens API deprecated by iOS 16 SDK.
-    UIScreen *screen = UIScreen.mainScreen;
-    if (screen) {
-        ADPIDPIApplyUIScreenScale(screen);
-    }
-}
+static CGFloat ADPIDPIDensityFactor(void) {
+    NSString *bundleID = NSBundle.mainBundle.bundleIdentifier;
 
-static void ADPIDPIApplyScaleDelayed(void) {
-    if (ADPIDPIExcludedProcess()) return;
-
-    ADPIDPIApplyAllScreens();
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                  (int64_t)(NSEC_PER_SEC * 0.5)),
-                   dispatch_get_main_queue(), ^{
-        ADPIDPIApplyAllScreens();
-    });
-}
-
-#pragma mark - UIKit hooks
-
-%hook UIApplication
-
-- (BOOL)application:(UIApplication *)application
-    didFinishLaunchingWithOptions:(NSDictionary *)options {
-
-    BOOL result = %orig;
-
-    if (!ADPIDPIExcludedProcess()) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            ADPIDPIApplyScaleDelayed();
-        });
+    if (bundleID.length == 0 || ADPIDPIExcludedProcess()) {
+        return 1.0;
     }
 
-    return result;
+    NSInteger value = ADPIDPIValueForBundle(bundleID);
+    if (value < 50 || value > 200) {
+        value = 100;
+    }
+
+    return ((CGFloat)value / 100.0);
 }
 
-%end
+static CGRect ADPIDPIScaleRect(CGRect rect, CGFloat factor) {
+    if (factor <= 0.0 || fabs(factor - 1.0) < 0.0001) {
+        return rect;
+    }
+
+    return CGRectMake(rect.origin.x,
+                      rect.origin.y,
+                      rect.size.width / factor,
+                      rect.size.height / factor);
+}
 
 %hook UIScreen
 
-/*
- * If UIKit recreates/reconfigures the screen scale, immediately re-apply the
- * selected per-app DPI after the original implementation completes.
- */
-- (void)setScale:(CGFloat)scale {
-    %orig(scale);
+/* The point-to-pixel scale UIKit uses for layout/rendering. */
+- (CGFloat)scale {
+    CGFloat realScale = %orig;
+    return realScale * ADPIDPIDensityFactor();
+}
 
-    if (!ADPIDPIExcludedProcess()) {
-        NSInteger value =
-            ADPIDPIValueForBundle(NSBundle.mainBundle.bundleIdentifier);
+/* Keep nativeScale coherent with scale. */
+- (CGFloat)nativeScale {
+    CGFloat realNativeScale = %orig;
+    return realNativeScale * ADPIDPIDensityFactor();
+}
 
-        CGFloat nativeScale = self.nativeScale;
-        if (nativeScale > 0.0 && value >= 50 && value <= 200) {
-            CGFloat wanted = nativeScale * ((CGFloat)value / 100.0);
+/* Critical: enlarge/shrink the logical point canvas. */
+- (CGRect)bounds {
+    CGRect realBounds = %orig;
+    return ADPIDPIScaleRect(realBounds, ADPIDPIDensityFactor());
+}
 
-            if (fabs(self.scale - wanted) > 0.001) {
-                %orig(wanted);
-            }
-        }
-    }
+/* Some applications still use this older UIKit geometry API. */
+- (CGRect)applicationFrame {
+    CGRect realFrame = %orig;
+    return ADPIDPIScaleRect(realFrame, ADPIDPIDensityFactor());
+}
+
+/* Internal iOS layout path used by some UIKit versions. */
+- (CGRect)applicationAvailableBounds {
+    CGRect realBounds = %orig;
+    return ADPIDPIScaleRect(realBounds, ADPIDPIDensityFactor());
 }
 
 %end
+
 #pragma mark - Constructor
 
 %ctor {
