@@ -295,48 +295,69 @@ static void ADPIDPIPollInstall(int attempt) {
 }
 
 /*
- * Per-app scale. This is independent from the AppData UI hooks.
+ * Per-app DPI runtime
+ *
+ * Menu/storage stay unchanged. Runtime uses a window-hierarchy scale approach
+ * instead of changing UIScreen.scale globally.
  */
+
+static BOOL ADPIDPIIsExcludedBundle(void) {
+    NSString *bid = NSBundle.mainBundle.bundleIdentifier;
+    if (!bid.length) return YES;
+    return [bid hasPrefix:@"com.apple.springboard"] ||
+           [bid hasPrefix:@"com.apple.Preferences"] ||
+           [bid hasPrefix:@"com.apple.Spotlight"] ||
+           [bid isEqualToString:@"com.fouadraheb.appdata"];
+}
+
 static BOOL ADPIDPIShouldApplyScale(void) {
-    NSString *bundleID = NSBundle.mainBundle.bundleIdentifier;
-    if (!bundleID.length) return NO;
-
-    if ([bundleID hasPrefix:@"com.apple.springboard"] ||
-        [bundleID hasPrefix:@"com.apple.Preferences"] ||
-        [bundleID hasPrefix:@"com.apple.Spotlight"] ||
-        [bundleID isEqualToString:@"com.fouadraheb.appdata"]) {
-        return NO;
-    }
-
-    return ADPIDPIValueForBundle(bundleID) != 100;
+    if (ADPIDPIIsExcludedBundle()) return NO;
+    NSString *bid = NSBundle.mainBundle.bundleIdentifier;
+    return bid.length && ADPIDPIValueForBundle(bid) != 100;
 }
 
 static CGFloat ADPIDPIFactor(void) {
-    NSString *bundleID = NSBundle.mainBundle.bundleIdentifier;
-    return (CGFloat)ADPIDPIValueForBundle(bundleID) / 100.0;
+    NSString *bid = NSBundle.mainBundle.bundleIdentifier;
+    if (!bid.length) return 1.0;
+    NSInteger value = ADPIDPIValueForBundle(bid);
+    if (value < 50 || value > 200) value = 100;
+    return (CGFloat)value / 100.0;
 }
 
-%hook UIView
-- (void)setContentScaleFactor:(CGFloat)scale {
-    if (ADPIDPIShouldApplyScale()) scale *= ADPIDPIFactor();
-    %orig(scale);
+/* Do not alter UIScreen.scale/nativeScale: they describe the physical display. */
+
+%hook UIWindow
+
+- (void)layoutSubviews {
+    %orig;
+    if (!ADPIDPIShouldApplyScale()) return;
+
+    CGFloat factor = ADPIDPIFactor();
+    for (UIView *view in self.subviews) {
+        CGAffineTransform t = view.transform;
+        CGFloat sx = sqrt(t.a * t.a + t.c * t.c);
+        CGFloat sy = sqrt(t.b * t.b + t.d * t.d);
+        if (sx < 0.0001) sx = 1.0;
+        if (sy < 0.0001) sy = 1.0;
+
+        CGAffineTransform base = CGAffineTransformMake(
+            t.a / sx, t.b / sy, t.c / sx, t.d / sy, t.tx, t.ty);
+        CGAffineTransform scaled = CGAffineTransformConcat(
+            base, CGAffineTransformMakeScale(factor, factor));
+
+        if (!CGAffineTransformEqualToTransform(t, scaled)) {
+            view.transform = scaled;
+        }
+    }
 }
+
 %end
 
 %hook CALayer
+
 - (void)setContentsScale:(CGFloat)scale {
     if (ADPIDPIShouldApplyScale()) scale *= ADPIDPIFactor();
     %orig(scale);
 }
-%end
 
-%hook UIScreen
-- (CGFloat)scale {
-    CGFloat v = %orig;
-    return ADPIDPIShouldApplyScale() ? v * ADPIDPIFactor() : v;
-}
-- (CGFloat)nativeScale {
-    CGFloat v = %orig;
-    return ADPIDPIShouldApplyScale() ? v * ADPIDPIFactor() : v;
-}
 %end
