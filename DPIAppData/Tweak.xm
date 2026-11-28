@@ -165,8 +165,17 @@ static void ADPIDPIPresentChooser(id dataSource,
 
 #pragma mark - AppData feature row injection
 
+/*
+ * IMPORTANT:
+ * AppData's original tableView:numberOfRowsInSection: already derives the
+ * dynamic-feature row count from dynamicFeatureKeys. Therefore we ONLY append
+ * the "dpi" key and do NOT hook numberOfRowsInSection:. Hooking both caused
+ * the table to report one row too many; when the extra row was rendered,
+ * AppData could call its original cellForRowAtIndexPath: with an invalid row
+ * and enter Safe Mode while scrolling.
+ */
+
 static IMP gADPIDPIOrigDynamicFeatureKeys = NULL;
-static IMP gADPIDPIOrigNumberOfRows      = NULL;
 static IMP gADPIDPIOrigCellForRow        = NULL;
 static IMP gADPIDPIOrigDidSelect         = NULL;
 static BOOL gADPIDPIFeatureHooksInstalled = NO;
@@ -186,22 +195,6 @@ static NSArray *ADPIDPI_DynamicFeatureKeys(id self, SEL _cmd) {
     NSMutableArray *keys = [original mutableCopy];
     [keys addObject:kADPIDPIKey];
     return keys;
-}
-
-static NSInteger ADPIDPI_NumberOfRows(id self,
-                                      SEL _cmd,
-                                      UITableView *tableView,
-                                      NSInteger section) {
-    NSInteger original =
-        ((NSInteger (*)(id, SEL, UITableView *, NSInteger))gADPIDPIOrigNumberOfRows)(
-            self, _cmd, tableView, section);
-
-    /* AppData's section 0 is the dynamic feature list. */
-    if (section == 0) {
-        return original + 1;
-    }
-
-    return original;
 }
 
 static UITableViewCell *ADPIDPI_CellForRow(id self,
@@ -269,14 +262,12 @@ static BOOL ADPIDPIInstallFeatureHooks(void) {
     if (!cls) return NO;
 
     Method mKeys = class_getInstanceMethod(cls, @selector(dynamicFeatureKeys));
-    Method mRows = class_getInstanceMethod(cls, @selector(tableView:numberOfRowsInSection:));
     Method mCell = class_getInstanceMethod(cls, @selector(tableView:cellForRowAtIndexPath:));
     Method mSelect = class_getInstanceMethod(cls, @selector(tableView:didSelectRowAtIndexPath:));
 
-    if (!mKeys || !mRows || !mCell || !mSelect) return NO;
+    if (!mKeys || !mCell || !mSelect) return NO;
 
     gADPIDPIOrigDynamicFeatureKeys = method_getImplementation(mKeys);
-    gADPIDPIOrigNumberOfRows = method_getImplementation(mRows);
     gADPIDPIOrigCellForRow = method_getImplementation(mCell);
     gADPIDPIOrigDidSelect = method_getImplementation(mSelect);
 
@@ -285,10 +276,6 @@ static BOOL ADPIDPIInstallFeatureHooks(void) {
                     (IMP)ADPIDPI_DynamicFeatureKeys,
                     method_getTypeEncoding(mKeys));
 
-    class_addMethod(cls,
-                    @selector(ad_dpi_numberOfRowsInSection:),
-                    (IMP)ADPIDPI_NumberOfRows,
-                    method_getTypeEncoding(mRows));
 
     class_addMethod(cls,
                     @selector(ad_dpi_cellForRowAtIndexPath:),
@@ -304,9 +291,6 @@ static BOOL ADPIDPIInstallFeatureHooks(void) {
     Method b = class_getInstanceMethod(cls, @selector(dynamicFeatureKeys));
     method_exchangeImplementations(a, b);
 
-    a = class_getInstanceMethod(cls, @selector(ad_dpi_numberOfRowsInSection:));
-    b = class_getInstanceMethod(cls, @selector(tableView:numberOfRowsInSection:));
-    method_exchangeImplementations(a, b);
 
     a = class_getInstanceMethod(cls, @selector(ad_dpi_cellForRowAtIndexPath:));
     b = class_getInstanceMethod(cls, @selector(tableView:cellForRowAtIndexPath:));
