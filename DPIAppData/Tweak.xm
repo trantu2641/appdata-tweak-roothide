@@ -520,8 +520,6 @@ static void ADPIDPIApplyAllWindows(void) {
         }
 
         windows = allWindows;
-    } else {
-        windows = UIApplication.sharedApplication.windows;
     }
 
     for (UIWindow *window in windows) {
