@@ -162,11 +162,13 @@ static NSArray *ADPIDPI_DynamicFeatureKeys(id self, SEL _cmd) {
 }
 
 static NSInteger ADPIDPI_NumberOfRows(id self, SEL _cmd, UITableView *tableView, NSInteger section) {
-    NSInteger orig = ((NSInteger (*)(id, SEL, UITableView *, NSInteger))
-                      gADPIDPIOrigNumberOfRows)(self, _cmd, tableView, section);
-
-    if (section == 0) return orig + 1;
-    return orig;
+    /*
+     * ADFeaturesDataSource's original implementation already derives the row
+     * count from dynamicFeatureKeys. Since our dynamicFeatureKeys hook adds
+     * "dpi", adding +1 here would make the datasource out of sync.
+     */
+    return ((NSInteger (*)(id, SEL, UITableView *, NSInteger))
+            gADPIDPIOrigNumberOfRows)(self, _cmd, tableView, section);
 }
 
 static UITableViewCell *ADPIDPI_CellForRow(id self, SEL _cmd,
@@ -273,9 +275,16 @@ static BOOL ADPIDPIInstallFeatureHooks(void) {
 
 static void ADPIDPIPollInstall(int attempt) {
     if (ADPIDPIInstallFeatureHooks()) return;
-    if (attempt >= 60) return;
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(NSEC_PER_SEC / 2)),
+    /*
+     * AppData may load its private classes after SpringBoard finishes launching.
+     * Keep checking for a short period without touching any UI until the class
+     * and its four methods actually exist.
+     */
+    if (attempt >= 120) return;
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                  (int64_t)(NSEC_PER_SEC / 2)),
                    dispatch_get_main_queue(), ^{
         ADPIDPIPollInstall(attempt + 1);
     });
