@@ -315,59 +315,26 @@ static void ADPIDPIPollInstall(int attempt) {
     });
 }
 
-#pragma mark - AppTools-style per-app screen scale
+#pragma mark - Per-app real layout density
 
 /*
- * AppTools 2.9.0 exposes the private UIKit/CoreAnimation scale path:
- *
- *     UIScreen
- *     setScale:
- *     setContentsScale:
- *
- * The previous implementation only transformed rootView. That is NOT a DPI
- * change; it merely zooms the view hierarchy. This implementation instead
- * changes the per-process UIScreen scale using the same private selector
- * family that AppTools references.
- *
  * IMPORTANT:
- * - This is intentionally process-local. We never modify SpringBoard's screen.
- * - 100% restores the screen's original scale.
- * - The selected value is converted from percentage to the app's native
- *   screen scale. Example on a 3.0x device:
- *       80%  -> 2.4
- *      100%  -> 3.0
- *      150%  -> 4.5
- */
-
-static BOOL ADPIDPIExcludedProcess(void) {
-    NSString *bundleID = NSBundle.mainBundle.bundleIdentifier;
-
-    if (bundleID.length == 0) return YES;
-
-    if ([bundleID isEqualToString:@"com.apple.springboard"] ||
-        [bundleID isEqualToString:@"com.apple.Preferences"] ||
-        [bundleID isEqualToString:@"com.apple.Spotlight"] ||
-        [bundleID isEqualToString:@"com.fouadraheb.appdata"]) {
-        return YES;
-    }
-
-    return NO;
-}
-
-
-
-#pragma mark - UIKit DPI hooks
-
-/*
- * Changing UIScreen's private setScale: alone is not enough.
- * UIKit lays out applications from scale/nativeScale together with bounds.
- * Return one coherent virtual screen so the app gets a larger/smaller
- * logical point canvas instead of merely scaling an already-rendered view.
  *
- * effectiveScale  = realScale  * factor
- * effectiveBounds = realBounds / factor
+ * This is deliberately NOT the old root-view transform and it does not rely
+ * on UIScreen -setScale:.  The app must see a coherent point-space:
  *
- * This is the same coherent relationship used by density-style tweaks.
+ *     effectiveScale = realScale * factor
+ *     effectiveBounds = realBounds / factor
+ *
+ * UIKit's UIScreen documentation defines bounds in points and scale as the
+ * point-to-pixel conversion.  Keeping those two values coherent is what makes
+ * Auto Layout/layout code calculate a larger point canvas at lower density.
+ *
+ * AppTools contains scale-related symbols, but those strings alone are not
+ * proof of its exact implementation.  Therefore this implementation uses
+ * the documented UIScreen geometry relationship and additionally applies the
+ * same virtual point-space to UIWindow, which is the object that actually
+ * owns the app's root view hierarchy.
  */
 
 static CGFloat ADPIDPIDensityFactor(void) {
@@ -378,17 +345,13 @@ static CGFloat ADPIDPIDensityFactor(void) {
     }
 
     NSInteger value = ADPIDPIValueForBundle(bundleID);
-    if (value < 50 || value > 200) {
-        value = 100;
-    }
+    if (value < 50 || value > 200) value = 100;
 
     return ((CGFloat)value / 100.0);
 }
 
 static CGRect ADPIDPIScaleRect(CGRect rect, CGFloat factor) {
-    if (factor <= 0.0 || fabs(factor - 1.0) < 0.0001) {
-        return rect;
-    }
+    if (factor <= 0.0 || fabs(factor - 1.0) < 0.0001) return rect;
 
     return CGRectMake(rect.origin.x,
                       rect.origin.y,
@@ -396,36 +359,99 @@ static CGRect ADPIDPIScaleRect(CGRect rect, CGFloat factor) {
                       rect.size.height / factor);
 }
 
+static UIEdgeInsets ADPIDPIScaleInsets(UIEdgeInsets insets, CGFloat factor) {
+    if (factor <= 0.0 || fabs(factor - 1.0) < 0.0001) return insets;
+
+    return UIEdgeInsetsMake(insets.top / factor,
+                            insets.left / factor,
+                            insets.bottom / factor,
+                            insets.right / factor);
+}
+
+#pragma mark UIScreen
+
 %hook UIScreen
 
-/* The point-to-pixel scale UIKit uses for layout/rendering. */
 - (CGFloat)scale {
-    CGFloat realScale = %orig;
-    return realScale * ADPIDPIDensityFactor();
+    CGFloat real = %orig;
+    return real * ADPIDPIDensityFactor();
 }
 
-/* Keep nativeScale coherent with scale. */
 - (CGFloat)nativeScale {
-    CGFloat realNativeScale = %orig;
-    return realNativeScale * ADPIDPIDensityFactor();
+    CGFloat real = %orig;
+    return real * ADPIDPIDensityFactor();
 }
 
-/* Critical: enlarge/shrink the logical point canvas. */
 - (CGRect)bounds {
-    CGRect realBounds = %orig;
-    return ADPIDPIScaleRect(realBounds, ADPIDPIDensityFactor());
+    CGRect real = %orig;
+    return ADPIDPIScaleRect(real, ADPIDPIDensityFactor());
 }
 
-/* Some applications still use this older UIKit geometry API. */
 - (CGRect)applicationFrame {
-    CGRect realFrame = %orig;
-    return ADPIDPIScaleRect(realFrame, ADPIDPIDensityFactor());
+    CGRect real = %orig;
+    return ADPIDPIScaleRect(real, ADPIDPIDensityFactor());
 }
 
-/* Internal iOS layout path used by some UIKit versions. */
 - (CGRect)applicationAvailableBounds {
-    CGRect realBounds = %orig;
-    return ADPIDPIScaleRect(realBounds, ADPIDPIDensityFactor());
+    CGRect real = %orig;
+    return ADPIDPIScaleRect(real, ADPIDPIDensityFactor());
+}
+
+%end
+
+#pragma mark UIWindow
+
+/*
+ * UIScreen is only one side of the geometry contract.  A normal iOS app
+ * creates a UIWindow whose root view ultimately lays out against the window's
+ * bounds.  Expanding that bounds rectangle at 80/90% gives the app more
+ * logical points while leaving the physical window frame untouched.
+ */
+
+%hook UIWindow
+
+- (CGRect)bounds {
+    CGRect real = %orig;
+    return ADPIDPIScaleRect(real, ADPIDPIDensityFactor());
+}
+
+- (UIEdgeInsets)safeAreaInsets {
+    UIEdgeInsets real = %orig;
+    return ADPIDPIScaleInsets(real, ADPIDPIDensityFactor());
+}
+
+%end
+
+#pragma mark - Live re-layout
+
+static void ADPIDPIForceRelayout(void) {
+    if (ADPIDPIExcludedProcess()) return;
+
+    UIApplication *app = UIApplication.sharedApplication;
+    if (!app) return;
+
+    for (UIWindow *window in app.windows) {
+        UIView *root = window.rootViewController.view;
+        if (!root) continue;
+
+        [root setNeedsLayout];
+        [root layoutIfNeeded];
+    }
+}
+
+%hook UIApplication
+
+- (BOOL)application:(UIApplication *)application
+    didFinishLaunchingWithOptions:(NSDictionary *)options {
+    BOOL result = %orig(application, options);
+
+    if (!ADPIDPIExcludedProcess()) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            ADPIDPIForceRelayout();
+        });
+    }
+
+    return result;
 }
 
 %end
