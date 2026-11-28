@@ -1,0 +1,11 @@
+Package: com.trantu2641.appdata-dpi
+Name: AppData 2.7.5 + DPI RootHide
+Version: 2.7.5-dpi3
+Architecture: iphoneos-arm64e
+Description: AppData 2.7.5 with per-app DPI control for RootHide
+Section: Tweaks
+Priority: optional
+Maintainer: trantu2641
+Author: trantu2641
+Depends: firmware (>= 16.0), mobilesubstrate, preferenceloader
+Pre-Depends: rootless-compat (>= 0.9)
