@@ -337,6 +337,20 @@ static void ADPIDPIPollInstall(int attempt) {
  * owns the app's root view hierarchy.
  */
 
+static BOOL ADPIDPIExcludedProcess(void) {
+    NSString *bundleID = NSBundle.mainBundle.bundleIdentifier;
+    if (bundleID.length == 0) return YES;
+
+    if ([bundleID isEqualToString:@"com.apple.springboard"] ||
+        [bundleID isEqualToString:@"com.apple.Preferences"] ||
+        [bundleID isEqualToString:@"com.apple.Spotlight"] ||
+        [bundleID isEqualToString:@"com.fouadraheb.appdata"] ||
+        [bundleID isEqualToString:@"com.trantu2641.appdata-dpi"]) {
+        return YES;
+    }
+    return NO;
+}
+
 static CGFloat ADPIDPIDensityFactor(void) {
     NSString *bundleID = NSBundle.mainBundle.bundleIdentifier;
 
@@ -430,12 +444,17 @@ static void ADPIDPIForceRelayout(void) {
     UIApplication *app = UIApplication.sharedApplication;
     if (!app) return;
 
-    for (UIWindow *window in app.windows) {
-        UIView *root = window.rootViewController.view;
-        if (!root) continue;
+    for (UIScene *scene in app.connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
 
-        [root setNeedsLayout];
-        [root layoutIfNeeded];
+        UIWindowScene *windowScene = (UIWindowScene *)scene;
+        for (UIWindow *window in windowScene.windows) {
+            UIView *root = window.rootViewController.view;
+            if (!root) continue;
+
+            [root setNeedsLayout];
+            [root layoutIfNeeded];
+        }
     }
 }
 
