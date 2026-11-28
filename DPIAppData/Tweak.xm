@@ -139,7 +139,7 @@ static void ADPIDPIPresentChooser(id controller, UITableView *tableView, NSIndex
          cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (indexPath.section == 0) {
         id dataSource = self;
-        NSArray *keys = [dataSource dynamicFeatureKeys];
+        NSArray *keys = ((NSArray *(*)(id, SEL))objc_msgSend)(dataSource, @selector(dynamicFeatureKeys));
         if (indexPath.row < (NSInteger)keys.count &&
             [keys[indexPath.row] isEqualToString:kADPIDPIKey]) {
 
@@ -165,12 +165,12 @@ static void ADPIDPIPresentChooser(id controller, UITableView *tableView, NSIndex
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     if (indexPath.section == 0) {
         id dataSource = self;
-        NSArray *keys = [dataSource dynamicFeatureKeys];
+        NSArray *keys = ((NSArray *(*)(id, SEL))objc_msgSend)(dataSource, @selector(dynamicFeatureKeys));
         if (indexPath.row < (NSInteger)keys.count &&
             [keys[indexPath.row] isEqualToString:kADPIDPIKey]) {
             [tableView deselectRowAtIndexPath:indexPath animated:YES];
             id dataSource = self;
-            id controller = [dataSource dataViewController];
+            id controller = ((id (*)(id, SEL))objc_msgSend)(dataSource, @selector(dataViewController));
             if (controller) {
                 ADPIDPIPresentChooser(controller, tableView, indexPath);
             }
